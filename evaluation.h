@@ -339,12 +339,19 @@ inline int mvvLva(chess::Board& board, chess::Move move){
          mg_value[sidedPieceToPiece[board.mailbox[0][move.getStartSquare()]]-1];
 }
 
+//Maximum capture-resolution depth at MCTS leaves. The value backup in the tree
+//resolves tactics over iterations, so leaf evals only need shallow capture info.
+#ifndef QS_MAXDEPTH
+#define QS_MAXDEPTH 1
+#endif
+
 template<int numHiddenNeurons>
-int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int beta){
+int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int beta, int depth){
   int eval = nnue.evaluate(board.sideToMove);
   int bestEval = eval;
 
   if(eval >= beta){return eval;}
+  if(depth <= 0){return eval;}
 
   if(eval > alpha){alpha = eval;}
 
@@ -369,7 +376,7 @@ int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int be
     nnue.accumulator = currAccumulator;
     nnue.updateAccumulator(movedBoard, moves[i]);
 
-    eval = -qSearch(movedBoard, nnue, -beta, -alpha);
+    eval = -qSearch(movedBoard, nnue, -beta, -alpha, depth-1);
     
     if(eval > bestEval) bestEval = eval;
     if(eval > alpha) alpha = eval;
@@ -381,7 +388,7 @@ int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int be
 
 template<int numHiddenNeurons>
 int evaluate(chess::Board& board, NNUE<numHiddenNeurons>& nnue){
-  int cpEvaluation = qSearch(board, nnue, -999999, 999999);
+  int cpEvaluation = qSearch(board, nnue, -999999, 999999, QS_MAXDEPTH);
 
   return cpEvaluation;
 }
