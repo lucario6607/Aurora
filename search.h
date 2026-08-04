@@ -786,12 +786,28 @@ inline void search(chess::Board& rootBoard, timeManagement tm, Tree& tree){
       if(currEdge->childIdx == UINT32_MAX){
         uint32_t currNodeIdx = tree.getIdx(currNode);
         bool currNodeMark = currNode->mark;
+
+        //Read before push_back, which can recycle a node and rewrite parent edges.
+        //A child evicted by LRU keeps its learned value in this edge, and while it is gone
+        //selectEdge already credits it lruPrunedVisitsEstimate visits rather than 1.
+        //Re-creating it with visits=iters=1 discarded both of those: the exploration term
+        //(~1/sqrt(visits)) jumped by sqrt(estimate) the instant the node returned, so a
+        //well-explored node looked brand new and got re-selected until it was evicted
+        //again; and iters=1 forced newValWeight to 1.0, so the very first backpropagation
+        //overwrote the restored average outright -- discarding exactly what d6f7b77 keeps
+        //in the edge. Seed from the same estimate selectEdge uses, so a returning node is
+        //treated as the partially-explored node it actually is.
+        const bool wasLRUPruned = currEdge->edge.value & (1 << 15);
+        const uint32_t restoredVisits = wasLRUPruned
+          ? std::max(1u, uint32_t(Aurora::lruPrunedVisitsEstimate.value))
+          : 1u;
+
         currEdge->childIdx = tree.getIdx(tree.push_back(Node(currNodeIdx)));
         Node* childNode = tree.getNode(currEdge->childIdx);
         childNode->index = currEdgeIndex;
         childNode->mark = currNodeMark;
-        childNode->visits = 1;
-        childNode->iters = 1;
+        childNode->visits = restoredVisits;
+        childNode->iters = int(restoredVisits);
         childNode->avgValue = currEdge->value;
         childNode->sumSquaredVals = currEdge->value*currEdge->value;
       }
