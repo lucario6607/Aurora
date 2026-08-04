@@ -762,17 +762,23 @@ inline void search(chess::Board& rootBoard, timeManagement tm, Tree& tree){
     while(currNode->children.size() > 0){
       currDepth++;
       
-      //Move all children nodes to the front of LRU
-      for(int i=0; i<currNode->children.size(); i++){
-        if(currNode->children[i].childIdx != UINT32_MAX){
-          tree.moveToHead(tree.getNode(currNode->children[i].childIdx));
-        }
-      }
-
       //Select Child Node to explore
       uint8_t currEdgeIndex = selectEdge(currNode, tree, currNode == tree.root());
 
       currEdge = &currNode->children[currEdgeIndex];
+
+      //Renew only the child we actually descend into, rather than every sibling.
+      //Touching all children cost O(branching) scattered list splices per ply --
+      //roughly 300 pointer updates an iteration at branching 30 and depth 10 --
+      //to protect siblings that this iteration never looks at. Letting unvisited
+      //siblings age out is cheap: when a child node is evicted its evaluation is
+      //preserved in the parent's Edge value, so only the subtree below it is lost.
+      //Every node on the current path is renewed as we descend, so nothing we are
+      //still holding a pointer to can be selected as the eviction victim below.
+      if(currEdge->childIdx != UINT32_MAX){
+        tree.moveToHead(tree.getNode(currEdge->childIdx));
+      }
+
       chess::makeMove(board, currEdge->edge);
       traversePath.push_back({currEdge, board.history[board.halfmoveClock]});
 
