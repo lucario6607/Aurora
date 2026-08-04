@@ -1,9 +1,14 @@
 EXE := aurora
 BUILD_OPTIONS := -march=x86-64-v3 -O3 -std=c++17 -Wno-deprecated-declarations
-# Force LLVM's linker: the Windows OpenBench worker builds via MSYS2 make, which does
-# not set OS=Windows_NT, so without this MSYS2's coreutils link.exe shadows the real
-# linker and the build dies with LNK1104.
-BUILD_OPTIONS += -fuse-ld=lld
+# Prefer LLVM's linker WHEN IT EXISTS: the Windows OpenBench worker builds via MSYS2
+# make, which does not set OS=Windows_NT, so without this MSYS2's coreutils link.exe
+# shadows the real linker and the build dies with LNK1104. Guard on availability --
+# hardcoding it breaks any worker without lld installed (most Linux boxes), which
+# would fail the build outright with "invalid linker name in argument -fuse-ld=lld".
+HAS_LLD := $(shell command -v ld.lld 2>/dev/null || command -v lld 2>/dev/null)
+ifneq ($(HAS_LLD),)
+    BUILD_OPTIONS += -fuse-ld=lld
+endif
 
 ifneq ($(exe),)
     EXE := $(exe)
