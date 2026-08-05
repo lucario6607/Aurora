@@ -334,21 +334,41 @@ inline int SEE(chess::Board& board, uint8_t targetSquare, int threshold = 0, int
 inline const std::array<uint8_t, 13> sidedPieceToPiece = {0, 1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6};
 
 inline int mvvLva(chess::Board& board, chess::Move move){
-  return 30*mg_value[sidedPieceToPiece[move.getMoveFlags() == chess::ENPASSANT ? 1 : 
-                     board.mailbox[0][move.getEndSquare()]]-1] -
+  const uint8_t victim = move.getMoveFlags() == chess::ENPASSANT ? 1 : board.mailbox[0][move.getEndSquare()];
+  return 30*(victim == 0 ? 0 : mg_value[sidedPieceToPiece[victim]-1]) -
          mg_value[sidedPieceToPiece[board.mailbox[0][move.getStartSquare()]]-1];
 }
 
+//Score returned when the side to move is in check and has no legal move
+inline const int qSearchMateScore = -30000;
+
+//How many plies of qSearch resolve checks by searching every evasion. Deeper than this,
+//a checked node falls back to standing pat on captures only.
+inline const int qSearchEvasionPlies = 1;
+
 template<int numHiddenNeurons>
-int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int beta){
-  int eval = nnue.evaluate(board.sideToMove);
-  int bestEval = eval;
+int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int beta, int ply = 0){
+  const bool inCheck = ply < qSearchEvasionPlies &&
+                       board.squareUnderAttack(bitscanForward(board.getOurPieces(chess::KING))) <= 63;
 
-  if(eval >= beta){return eval;}
+  int eval;
+  int bestEval;
 
-  if(eval > alpha){alpha = eval;}
+  //Standing pat is only sound when we have the option of not moving. In check we have to
+  //find an evasion, so search every legal move and let an empty move list score as mate.
+  if(inCheck){
+    bestEval = qSearchMateScore;
+  }
+  else{
+    eval = nnue.evaluate(board.sideToMove);
+    bestEval = eval;
 
-  chess::MoveList moves(board, true);
+    if(eval >= beta){return eval;}
+
+    if(eval > alpha){alpha = eval;}
+  }
+
+  chess::MoveList moves(board, !inCheck);
 
   std::array<int, 256> orderValue; // NOLINT(cppcoreguidelines-pro-type-member-init)
   int i=0;
@@ -363,13 +383,13 @@ int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int be
           std::swap(moves.moveList[j], moves.moveList[i]);
       }
     }
-    if(SEE(board, moves[i].getEndSquare(), -1, moves[i].getStartSquare()) == -1) continue;
+    if(!inCheck && SEE(board, moves[i].getEndSquare(), -1, moves[i].getStartSquare()) == -1) continue;
 
     chess::Board movedBoard = board;
     nnue.accumulator = currAccumulator;
     nnue.updateAccumulator(movedBoard, moves[i]);
 
-    eval = -qSearch(movedBoard, nnue, -beta, -alpha);
+    eval = -qSearch(movedBoard, nnue, -beta, -alpha, ply+1);
     
     if(eval > bestEval) bestEval = eval;
     if(eval > alpha) alpha = eval;
