@@ -344,7 +344,7 @@ inline const int qSearchMateScore = -30000;
 
 //How many plies of qSearch resolve checks by searching every evasion. Deeper than this,
 //a checked node falls back to standing pat on captures only.
-inline const int qSearchEvasionPlies = 1;
+inline const int qSearchEvasionPlies = 2;
 
 template<int numHiddenNeurons>
 int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int beta, int ply = 0){
