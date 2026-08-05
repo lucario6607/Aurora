@@ -276,6 +276,21 @@ inline Edge findBestAEdge(Node* parent, Tree& tree){
     }
   }
 
+  //An average is only as trustworthy as the search behind it: a lightly searched child's
+  //average is still close to the optimistic leaf evaluation it started at. Among the moves
+  //that are within visitWindow of the best, play the one the search actually spent time on.
+  uint32_t currBestVisits = 0;
+  for(int i=0; i<parent->children.size(); i++){
+    float currVal = parent->children[i].childIdx != UINT32_MAX ? tree.getNode(parent->children[i].childIdx)->avgValue : parent->children[i].value;
+    if(currVal > currBestValue + Aurora::visitWindow.value){continue;}
+
+    uint32_t currVisits = parent->children[i].childIdx != UINT32_MAX ? tree.getNode(parent->children[i].childIdx)->visits : 1;
+    if(currVisits > currBestVisits){
+      currBestVisits = currVisits;
+      currBestMove = parent->children[i];
+    }
+  }
+
   return currBestMove;
 }
 
