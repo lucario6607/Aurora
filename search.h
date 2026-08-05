@@ -462,12 +462,19 @@ inline uint8_t selectEdge(Node* parent, Tree& tree, bool isRoot){
     //We can make a guess about how many visits a node had before it was pruned by LRU
     bool isLRUPruned = parent->children[i].edge.value & (1 << 15);
 
-    float childVisits = currNode ? std::max(currNode->visits, 1u) : 1;
     float childVisitsForPriority = currNode
       ? std::max(currNode->visits, 1u)
       : (isLRUPruned ? Aurora::lruPrunedVisitsEstimate.value : 1);
-    float boostTerm = 1.0 + ((Aurora::visitBoostMultiplier.value * (parentVisits * Aurora::visitBoostOffset.value)) / 
-                      (parentVisits * Aurora::visitBoostOffset.value + childVisits));
+
+    //Use the same visit estimate in the boost as in the exploration denominator below.
+    //The boost exists to help genuinely under-explored children, but an LRU-pruned edge
+    //is not under-explored: we estimate it already had lruPrunedVisitsEstimate visits,
+    //which is exactly what the denominator uses. Feeding the boost a hardcoded 1 handed
+    //those edges the maximum under-visited boost at the same moment the denominator was
+    //treating them as well visited, so the two terms fought each other on precisely the
+    //edges the LRU machinery is about.
+    float boostTerm = 1.0 + ((Aurora::visitBoostMultiplier.value * (parentVisits * Aurora::visitBoostOffset.value)) /
+                      (parentVisits * Aurora::visitBoostOffset.value + childVisitsForPriority));
 
     float currPriority = -(currNode ? currNode->avgValue : currEdge.value) +
       ((boostTerm *
