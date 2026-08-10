@@ -35,7 +35,10 @@ inline int valToCp(float val){
 }
 
 //A simple 768->N*2->1 NNUE
-const int NNUEhiddenNeurons = 256;
+#ifndef NNUE_HIDDEN
+#define NNUE_HIDDEN 256
+#endif
+const int NNUEhiddenNeurons = NNUE_HIDDEN;
 
 const int WeightsPerVec = sizeof(SIMD::Vec) / sizeof(int16_t);
 
