@@ -12,5 +12,5 @@
 #endif
 
 extern "C" {
-  INCBIN(networkData, "andromeda-sf512-b8.nnue");
+  INCBIN(networkData, "andromeda-sf256-b8.nnue");
 }

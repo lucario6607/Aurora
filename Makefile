@@ -8,7 +8,7 @@ BUILD_OPTIONS := -march=x86-64-v3 -O3 -std=c++17 -Wno-deprecated-declarations
 # NNUE architecture. Compile-time, so a branch testing a wider or bucketed net must
 # build with matching HIDDEN/BUCKETS.
 HIDDEN  := 256
-BUCKETS := 1
+BUCKETS := 8
 BUILD_OPTIONS += -DNNUE_HIDDEN=$(HIDDEN) -DNNUE_BUCKETS=$(BUCKETS)
 TEST_BUILD_OPTIONS := -I. -Itests -march=x86-64-v3 -O2 -std=c++17 -Wno-deprecated-declarations
 
