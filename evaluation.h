@@ -34,8 +34,19 @@ inline int valToCp(float val){
         , -100000.0, 100000.0);
 }
 
-//A simple 768->N*2->1 NNUE
-const int NNUEhiddenNeurons = 256;
+//A simple 768->N*2->buckets NNUE.
+//Output bucket = (popCount(occupied) - 2) / ceil(32 / NNUEoutputBuckets), matching bullet's
+//MaterialCount<NNUEoutputBuckets>. With NNUEoutputBuckets==1 the bucket is always 0 and the
+//layout is byte-identical to a single-bucket net (array<...,1> == scalar), so existing nets
+//load unchanged.
+#ifndef NNUE_HIDDEN
+#define NNUE_HIDDEN 256
+#endif
+const int NNUEhiddenNeurons = NNUE_HIDDEN;
+#ifndef NNUE_BUCKETS
+#define NNUE_BUCKETS 1
+#endif
+const int NNUEoutputBuckets = NNUE_BUCKETS;
 
 const int WeightsPerVec = sizeof(SIMD::Vec) / sizeof(int16_t);
 
@@ -45,8 +56,8 @@ template<int numHiddenNeurons>
 struct NNUEparameters{
     alignas(SIMD::Alignment) std::array<std::array<int16_t, numHiddenNeurons>, 768> hiddenLayerWeights;
     alignas(SIMD::Alignment) std::array<int16_t, numHiddenNeurons> hiddenLayerBiases;
-    alignas(SIMD::Alignment) std::array<int16_t, int(2*numHiddenNeurons)> outputLayerWeights;
-    int16_t outputLayerBias;
+    alignas(SIMD::Alignment) std::array<std::array<int16_t, int(2*numHiddenNeurons)>, NNUEoutputBuckets> outputLayerWeights;
+    std::array<int16_t, NNUEoutputBuckets> outputLayerBias;
 };
 
 extern "C" {
@@ -64,8 +75,10 @@ struct NNUE{
 
   NNUE(const NNUEparameters<numHiddenNeurons>* parameters) : parameters(parameters) {}
 
-  int evaluate(chess::Colors sideToMove){
+  int evaluate(chess::Colors sideToMove, int bucket = 0){
     //Adapted from Obsidian https://github.com/gab8192/Obsidian/blob/main/Obsidian/nnue.cpp
+    const int16_t* outputWeights = parameters->outputLayerWeights[bucket].data();
+
     SIMD::Vec stmAcc;
     SIMD::Vec oppAcc;
 
@@ -81,7 +94,7 @@ struct NNUE{
       v0 = SIMD::maxEpi16(stmAcc, vecZero); // clip
       v0 = SIMD::minEpi16(v0, vecQA); // clip
       v1 = SIMD::mulloEpi16(v0, SIMD::load( // multiply with output layer weights
-        reinterpret_cast<const SIMD::Vec *>(&parameters->outputLayerWeights[i * WeightsPerVec])));
+        reinterpret_cast<const SIMD::Vec *>(&outputWeights[i * WeightsPerVec])));
       v1 = SIMD::maddEpi16(v0, v1); // square
       sum = SIMD::addEpi32(sum, v1); // collect the result
 
@@ -90,11 +103,11 @@ struct NNUE{
       v0 = SIMD::maxEpi16(oppAcc, vecZero);
       v0 = SIMD::minEpi16(v0, vecQA);
       v1 = SIMD::mulloEpi16(v0,SIMD::load(
-        reinterpret_cast<const SIMD::Vec *>(&parameters->outputLayerWeights[numHiddenNeurons + i * WeightsPerVec])));
+        reinterpret_cast<const SIMD::Vec *>(&outputWeights[numHiddenNeurons + i * WeightsPerVec])));
       v1 = SIMD::maddEpi16(v0, v1);
       sum = SIMD::addEpi32(sum, v1);
     }
-    int unsquared = SIMD::vecHaddEpi32(sum) / 255 + parameters->outputLayerBias;
+    int unsquared = SIMD::vecHaddEpi32(sum) / 255 + parameters->outputLayerBias[bucket];
 
     return (unsquared * 400) / (255 * 64) + 13;
   }
@@ -359,6 +372,12 @@ inline int captureGain(chess::Board& board, chess::Move move){
   return gain;
 }
 
+inline int outputBucket(const chess::Board& board){
+  constexpr int divisor = (32 + NNUEoutputBuckets - 1) / NNUEoutputBuckets; //ceil(32 / buckets)
+  int b = (popCount(board.occupied) - 2) / divisor;
+  return b < 0 ? 0 : (b >= NNUEoutputBuckets ? NNUEoutputBuckets - 1 : b);
+}
+
 template<int numHiddenNeurons>
 int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int beta, int ply = 0){
   SEARCH_STAT(qsearchNodes);
@@ -376,7 +395,7 @@ int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int be
     bestEval = qSearchMateScore;
   }
   else{
-    eval = nnue.evaluate(board.sideToMove);
+    eval = nnue.evaluate(board.sideToMove, outputBucket(board));
     bestEval = eval;
 
     if(eval >= beta){
