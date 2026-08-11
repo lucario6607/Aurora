@@ -4,7 +4,13 @@ TEST_SOURCES := tests/main.cpp tests/test_bitboards.cpp tests/test_fen.cpp tests
 	tests/test_castling.cpp tests/test_enpassant.cpp tests/test_makemove.cpp tests/test_zobrist.cpp \
 	tests/test_game_status.cpp tests/test_moves.cpp tests/test_nnue.cpp tests/test_search.cpp
 BUILD_OPTIONS := -march=x86-64-v3 -O3 -std=c++17 -Wno-deprecated-declarations
-TEST_BUILD_OPTIONS := -I. -Itests -march=x86-64-v3 -O2 -std=c++17 -Wno-deprecated-declarations
+
+# Second hidden layer width (768 -> 256x2 -> L2 -> 1). The arch is compile-time, so a
+# branch carrying a two-layer net must build with it set.
+L2 := 16
+BUILD_OPTIONS += -DNNUE_L2=$(L2)
+
+TEST_BUILD_OPTIONS := -I. -Itests -march=x86-64-v3 -O2 -std=c++17 -Wno-deprecated-declarations -DNNUE_L2=$(L2)
 
 ifneq ($(exe),)
     EXE := $(exe)

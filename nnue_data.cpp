@@ -12,5 +12,5 @@
 #endif
 
 extern "C" {
-  INCBIN(networkData, "alcaeus-1.nnue");
+  INCBIN(networkData, "andromeda-l2.nnue");
 }

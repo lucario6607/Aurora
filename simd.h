@@ -51,8 +51,23 @@ namespace SIMD {
     return _mm512_reduce_add_epi32(vec);
   }
 
+  inline int64_t vecHaddEpi32I64(Vec vec) {
+    return _mm512_reduce_add_epi64(_mm512_add_epi64(
+      _mm512_cvtepi32_epi64(_mm512_castsi512_si256(vec)),
+      _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(vec, 1))));
+  }
+
   inline Vec load(const Vec* x){
-    return _mm512_load_si512(x)
+    return _mm512_load_si512(x);
+  }
+
+  inline void store(Vec* dst, Vec x){
+    _mm512_store_si512(dst, x);
+  }
+
+  //Widen 32 int8 weights into 32 int16 lanes so they can feed mulloEpi16/maddEpi16.
+  inline Vec loadEpi8AsEpi16(const int8_t* x){
+    return _mm512_cvtepi8_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(x)));
   }
 
 #elif defined(__AVX2__)
@@ -122,8 +137,25 @@ namespace SIMD {
     return _mm_cvtsi128_si32(xmm0);
   }
 
+  inline int64_t vecHaddEpi32I64(Vec vec) {
+    __m256i lo = _mm256_cvtepi32_epi64(_mm256_castsi256_si128(vec));
+    __m256i hi = _mm256_cvtepi32_epi64(_mm256_extracti128_si256(vec, 1));
+    __m256i s = _mm256_add_epi64(lo, hi);
+    __m128i t = _mm_add_epi64(_mm256_castsi256_si128(s), _mm256_extracti128_si256(s, 1));
+    return int64_t(_mm_cvtsi128_si64(t)) + int64_t(_mm_extract_epi64(t, 1));
+  }
+
   inline Vec load(const Vec* x){
     return _mm256_load_si256(x);
+  }
+
+  inline void store(Vec* dst, Vec x){
+    _mm256_store_si256(dst, x);
+  }
+
+  //Widen 16 int8 weights into 16 int16 lanes so they can feed mulloEpi16/maddEpi16.
+  inline Vec loadEpi8AsEpi16(const int8_t* x){
+    return _mm256_cvtepi8_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(x)));
   }
 
 #else
@@ -171,8 +203,22 @@ namespace SIMD {
     return asArray[0] + asArray[1] + asArray[2] + asArray[3];
   }
 
+  inline int64_t vecHaddEpi32I64(Vec vec) {
+    int* asArray = (int*) &vec; // NOLINT(cppcoreguidelines-pro-type-cstyle-cast)
+    return int64_t(asArray[0]) + asArray[1] + asArray[2] + asArray[3];
+  }
+
   inline Vec load(const Vec* x){
     return _mm_load_si128(x);
+  }
+
+  inline void store(Vec* dst, Vec x){
+    _mm_store_si128(dst, x);
+  }
+
+  //Widen 8 int8 weights into 8 int16 lanes so they can feed mulloEpi16/maddEpi16.
+  inline Vec loadEpi8AsEpi16(const int8_t* x){
+    return _mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(x)));
   }
 
 #endif

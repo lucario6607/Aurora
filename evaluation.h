@@ -37,6 +37,13 @@ inline int valToCp(float val){
 //A simple 768->N*2->1 NNUE
 const int NNUEhiddenNeurons = 256;
 
+//Second hidden layer (768 -> N*2 -> NNUE_L2 -> 1, trainer examples/aurora_l2.rs). The extra
+//layer reads the accumulator non-linearly instead of through a single linear output, so it
+//can model interactions between accumulator features. Build with -DNNUE_L2=16.
+#ifdef NNUE_L2
+const int NNUEl2Size = NNUE_L2;
+#endif
+
 const int WeightsPerVec = sizeof(SIMD::Vec) / sizeof(int16_t);
 
 inline const int switchPieceColor[13] = {0, 7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6};
@@ -45,8 +52,18 @@ template<int numHiddenNeurons>
 struct NNUEparameters{
     alignas(SIMD::Alignment) std::array<std::array<int16_t, numHiddenNeurons>, 768> hiddenLayerWeights;
     alignas(SIMD::Alignment) std::array<int16_t, numHiddenNeurons> hiddenLayerBiases;
+#ifdef NNUE_L2
+    //Matches examples/aurora_l2.rs save_format: l1w is i8[L2][2N] (transposed), then f32
+    //biases/weights. Every member starts 64-byte aligned for the sizes we use, so the struct
+    //is byte-identical to bullet's flat quantised.bin dump.
+    alignas(SIMD::Alignment) std::array<std::array<int8_t, int(2*numHiddenNeurons)>, NNUEl2Size> l1Weights;
+    alignas(SIMD::Alignment) std::array<float, NNUEl2Size> l1Biases;
+    alignas(SIMD::Alignment) std::array<float, NNUEl2Size> l2Weights;
+    float l2Bias;
+#else
     alignas(SIMD::Alignment) std::array<int16_t, int(2*numHiddenNeurons)> outputLayerWeights;
     int16_t outputLayerBias;
+#endif
 };
 
 extern "C" {
@@ -64,6 +81,63 @@ struct NNUE{
 
   NNUE(const NNUEparameters<numHiddenNeurons>* parameters) : parameters(parameters) {}
 
+#ifdef NNUE_L2
+  //Flush the i32 lane accumulator into i64 every this many vectors. Each lane takes two
+  //products per vector and |c^2*w| <= 255^2*127, so 64 vectors peaks at 1.06e9 -- half of
+  //i32 -- no matter how wide the net is.
+  static const int l1FlushEvery = 64;
+
+  //Scaling: the accumulator holds QA*a, so screlu gives c*c = QA^2*a^2 and the i8 l1 weights
+  //are QB*w_real, making the raw sum QA^2*QB*dot(a^2,w_real); dividing by QA*QB*QA recovers
+  //the pre-activation. That sum reaches ~4.2e9, which is why it lands in i64.
+  int evaluate(chess::Colors sideToMove){
+    //screlu inputs, stm half then ntm half, laid out contiguously so each l1 weight row is
+    //one straight pass.
+    alignas(SIMD::Alignment) std::array<int16_t, int(2*numHiddenNeurons)> clamped; // NOLINT
+
+    const SIMD::Vec vecZero = SIMD::vecSetZero();
+    const SIMD::Vec vecQA = SIMD::vecSet1Epi16(255);
+
+    for(int side=0; side<2; side++){
+      const int16_t* acc = accumulator[side==0 ? sideToMove : !sideToMove].data();
+      for(int i=0; i<numHiddenNeurons/WeightsPerVec; i++){
+        SIMD::Vec v = SIMD::load(reinterpret_cast<const SIMD::Vec *>(&acc[i * WeightsPerVec]));
+        v = SIMD::minEpi16(SIMD::maxEpi16(v, vecZero), vecQA);
+        SIMD::store(reinterpret_cast<SIMD::Vec *>(&clamped[side*numHiddenNeurons + i * WeightsPerVec]), v);
+      }
+    }
+
+    float l2In[NNUEl2Size]; // NOLINT
+    for(int j=0; j<NNUEl2Size; j++){
+      const int8_t* w = parameters->l1Weights[j].data();
+      int64_t sum = 0;
+      SIMD::Vec lanes = SIMD::vecSetZero();
+      int sinceFlush = 0;
+
+      //c*(c*w) == c^2*w exactly: c<=255 and |w|<=127 so the inner mullo stays inside i16.
+      for(int i=0; i<2*numHiddenNeurons/WeightsPerVec; i++){
+        SIMD::Vec c = SIMD::load(reinterpret_cast<const SIMD::Vec *>(&clamped[i * WeightsPerVec]));
+        SIMD::Vec cw = SIMD::mulloEpi16(c, SIMD::loadEpi8AsEpi16(&w[i * WeightsPerVec]));
+        lanes = SIMD::addEpi32(lanes, SIMD::maddEpi16(c, cw));
+        if(++sinceFlush == l1FlushEvery){
+          sum += SIMD::vecHaddEpi32I64(lanes);
+          lanes = SIMD::vecSetZero();
+          sinceFlush = 0;
+        }
+      }
+      if(sinceFlush > 0){sum += SIMD::vecHaddEpi32I64(lanes);}
+
+      float x = float(double(sum)/(255.0*255.0*64.0)) + parameters->l1Biases[j];
+      float c = std::clamp(x, 0.0f, 1.0f);
+      l2In[j] = c*c; //screlu, matching the trainer
+    }
+
+    float out = parameters->l2Bias;
+    for(int j=0; j<NNUEl2Size; j++){out += l2In[j]*parameters->l2Weights[j];}
+
+    return int(out*400) + 13;
+  }
+#else
   int evaluate(chess::Colors sideToMove){
     //Adapted from Obsidian https://github.com/gab8192/Obsidian/blob/main/Obsidian/nnue.cpp
     SIMD::Vec stmAcc;
@@ -98,6 +172,7 @@ struct NNUE{
 
     return (unsquared * 400) / (255 * 64) + 13;
   }
+#endif
 
   void refreshAccumulator(chess::Board& board){
     for(int i=0; i<numHiddenNeurons; i++){
