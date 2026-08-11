@@ -5,7 +5,7 @@ TEST_SOURCES := tests/main.cpp tests/test_bitboards.cpp tests/test_fen.cpp tests
 	tests/test_game_status.cpp tests/test_moves.cpp tests/test_nnue.cpp tests/test_search.cpp
 BUILD_OPTIONS := -march=x86-64-v3 -O3 -std=c++17 -Wno-deprecated-declarations
 
-HIDDEN := 1024
+HIDDEN := 768
 BUILD_OPTIONS += -DNNUE_HIDDEN=$(HIDDEN)
 TEST_BUILD_OPTIONS := -I. -Itests -march=x86-64-v3 -O2 -std=c++17 -Wno-deprecated-declarations
 
