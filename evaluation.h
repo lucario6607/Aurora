@@ -1,5 +1,9 @@
 #pragma once
 #include "simd.h"
+#ifdef NNUE_BUCKET_CHECK
+#include <iostream>
+#include <cstdlib>
+#endif
 #include "zobrist.h"
 #include "search_stats.h"
 #include <math.h>
@@ -40,13 +44,48 @@ inline int valToCp(float val){
 #endif
 const int NNUEhiddenNeurons = NNUE_HIDDEN;
 
+//King-bucketed input features (trainer examples/aurora_buckets.rs). Each perspective picks a
+//768-row block by where its own king stands, so the net gets NNUE_INPUT_BUCKETS times the
+//capacity at identical inference cost -- the accumulator is the same width and a move touches
+//the same number of weights. The price is paid when a king crosses a bucket boundary: that
+//perspective's accumulator is invalidated and must be rebuilt.
+//
+//At 1 bucket the layout is all-zero and the parameter block is byte-identical to the flat
+//768-row net, so existing nets keep loading and the bench is unchanged.
+#ifndef NNUE_INPUT_BUCKETS
+#define NNUE_INPUT_BUCKETS 1
+#endif
+const int NNUEinputBuckets = NNUE_INPUT_BUCKETS;
+
+//Must match BUCKET_LAYOUT in examples/aurora_buckets.rs exactly. Indexed rank*8+file, 0 = a1:
+//queenside/kingside x own-half/far-half.
+inline const int inputBucketLayout[64] = {
+    0, 0, 0, 0,  1, 1, 1, 1,
+    0, 0, 0, 0,  1, 1, 1, 1,
+    0, 0, 0, 0,  1, 1, 1, 1,
+    0, 0, 0, 0,  1, 1, 1, 1,
+    2, 2, 2, 2,  3, 3, 3, 3,
+    2, 2, 2, 2,  3, 3, 3, 3,
+    2, 2, 2, 2,  3, 3, 3, 3,
+    2, 2, 2, 2,  3, 3, 3, 3,
+};
+
+//perspective 0 = white, 1 = black. bulletformat stores the stm king absolute and the ntm king
+//already flipped by ^56, matching how Chess768 orients each side's features, so black buckets
+//on its king seen from black's side.
+inline int inputBucketFor(chess::Board& board, int perspective){
+  if(NNUEinputBuckets == 1){return 0;}
+  uint8_t kingSquare = bitscanForward(board.getPieces(chess::Colors(perspective), chess::KING));
+  return inputBucketLayout[perspective == 0 ? kingSquare : (kingSquare ^ 56)];
+}
+
 const int WeightsPerVec = sizeof(SIMD::Vec) / sizeof(int16_t);
 
 inline const int switchPieceColor[13] = {0, 7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6};
 
 template<int numHiddenNeurons>
 struct NNUEparameters{
-    alignas(SIMD::Alignment) std::array<std::array<int16_t, numHiddenNeurons>, 768> hiddenLayerWeights;
+    alignas(SIMD::Alignment) std::array<std::array<int16_t, numHiddenNeurons>, 768*NNUEinputBuckets> hiddenLayerWeights;
     alignas(SIMD::Alignment) std::array<int16_t, numHiddenNeurons> hiddenLayerBiases;
     alignas(SIMD::Alignment) std::array<int16_t, int(2*numHiddenNeurons)> outputLayerWeights;
     int16_t outputLayerBias;
@@ -102,7 +141,20 @@ struct NNUE{
     return (unsquared * 400) / (255 * 64) + 13;
   }
 
+  //Row offset into hiddenLayerWeights for each perspective. Always derived from the board it is
+  //about to be used against, never carried across positions: the search explores siblings by
+  //restoring a saved copy of `accumulator` alone (see search.h and qSearch), so any bucket state
+  //kept beside it would belong to whatever line was walked last.
+  int bucketOffset[2] = {0, 0};
+  //Set when a king crossed a bucket boundary, which makes every feature of that perspective
+  //move to a different weight block: incremental updates are meaningless, so they are skipped
+  //and the accumulator is rebuilt once the move has been applied.
+  bool needsRefresh = false;
+
   void refreshAccumulator(chess::Board& board){
+    bucketOffset[0] = 768*inputBucketFor(board, 0);
+    bucketOffset[1] = 768*inputBucketFor(board, 1);
+
     for(int i=0; i<numHiddenNeurons; i++){
       accumulator[0][i] = parameters->hiddenLayerBiases[i];
       accumulator[1][i] = parameters->hiddenLayerBiases[i];
@@ -110,8 +162,8 @@ struct NNUE{
 
     for(int square=0; square<64; square++){
       if(board.mailbox[0][square]!=0){
-        int currFeatureIndex[2] = {64*(board.mailbox[0][square]-1)+square,
-                                   64*(switchPieceColor[board.mailbox[0][square]]-1)+(square^56)};
+        int currFeatureIndex[2] = {bucketOffset[0]+64*(board.mailbox[0][square]-1)+square,
+                                   bucketOffset[1]+64*(switchPieceColor[board.mailbox[0][square]]-1)+(square^56)};
         for(int i=0; i<numHiddenNeurons; i++){
           accumulator[0][i] += parameters->hiddenLayerWeights[currFeatureIndex[0]][i];
           accumulator[1][i] += parameters->hiddenLayerWeights[currFeatureIndex[1]][i];
@@ -122,14 +174,18 @@ struct NNUE{
 
   void updateSingleFeature(chess::Board& board, uint8_t square, chess::Pieces newPieceType,
                            chess::Colors newPieceColor = chess::WHITE){
+    //The whole accumulator is about to be rebuilt against a different weight block, so there
+    //is nothing worth updating in place.
+    if(needsRefresh){return;}
+
     uint8_t squareFromBlackPerspective = square^56;
 
     int newPiece = (newPieceColor == chess::WHITE) || (newPieceType == chess::null) ? newPieceType : newPieceType+6;
 
-    int currFeatureIndex[2] = {64*(board.mailbox[0][square]-1)+square,
-                               64*(board.mailbox[1][squareFromBlackPerspective]-1)+squareFromBlackPerspective};
-    int newFeatureIndex[2] = {64*(newPiece-1)+square,
-                              64*(switchPieceColor[newPiece]-1)+squareFromBlackPerspective};
+    int currFeatureIndex[2] = {bucketOffset[0]+64*(board.mailbox[0][square]-1)+square,
+                               bucketOffset[1]+64*(board.mailbox[1][squareFromBlackPerspective]-1)+squareFromBlackPerspective};
+    int newFeatureIndex[2] = {bucketOffset[0]+64*(newPiece-1)+square,
+                              bucketOffset[1]+64*(switchPieceColor[newPiece]-1)+squareFromBlackPerspective};
 
     if(board.mailbox[0][square] != 0){
       for(int i=0; i<numHiddenNeurons; i++){
@@ -156,6 +212,21 @@ struct NNUE{
     const uint8_t endSquare = move.getEndSquare();
     const chess::Pieces movingPiece = board.findPiece(startSquare);
     const chess::MoveFlags moveFlags = move.getMoveFlags();
+
+    //`board` is still the pre-move position the incoming accumulator was built against, so this
+    //recovers the right weight block even when the caller restored a sibling's accumulator.
+    bucketOffset[0] = 768*inputBucketFor(board, 0);
+    bucketOffset[1] = 768*inputBucketFor(board, 1);
+
+    //A king that lands in a different bucket re-points every feature of its own perspective at
+    //another weight block. Detect it before the board changes, then rebuild below rather than
+    //updating in place. Castling moves the king too, and is covered by the same test.
+    if(NNUEinputBuckets > 1 && movingPiece == chess::KING){
+      const int perspective = board.sideToMove == chess::WHITE ? 0 : 1;
+      const uint8_t from = perspective == 0 ? startSquare : uint8_t(startSquare^56);
+      const uint8_t to = perspective == 0 ? endSquare : uint8_t(endSquare^56);
+      if(inputBucketLayout[from] != inputBucketLayout[to]){needsRefresh = true;}
+    }
 
     updateSingleFeature(board, startSquare, chess::null);
     board.mailbox[0][startSquare] = 0; board.mailbox[1][startSquare^56] = 0;
@@ -260,6 +331,43 @@ struct NNUE{
     
     board.occupied = board.white | board.black;
     board.sideToMove = chess::Colors(!board.sideToMove);
+
+    //Board is fully updated now, so the rebuild picks up the king's new bucket.
+    if(needsRefresh){
+      needsRefresh = false;
+      refreshAccumulator(board);
+    }
+
+#ifdef NNUE_BUCKET_CHECK
+    //An incremental accumulator that drifts from a full rebuild is the silent failure mode of
+    //king buckets, so compare against one after every single move.
+    {
+      std::array<std::array<int16_t, numHiddenNeurons>, 2> incremental = accumulator;
+      const int keptOffsets[2] = {bucketOffset[0], bucketOffset[1]};
+      refreshAccumulator(board);
+      for(int side=0; side<2; side++){
+        if(keptOffsets[side] != bucketOffset[side]){
+          std::cerr << "NNUE bucket offset drift on side " << side << ": incremental "
+                    << keptOffsets[side] << " rebuilt " << bucketOffset[side]
+                    << " | move " << int(startSquare) << "->" << int(endSquare)
+                    << " piece " << int(movingPiece) << " flags " << int(moveFlags)
+                    << " moverWasWhite " << int(board.sideToMove == chess::BLACK)
+                    << " wk " << int(bitscanForward(board.getPieces(chess::WHITE, chess::KING)))
+                    << " bk " << int(bitscanForward(board.getPieces(chess::BLACK, chess::KING)))
+                    << " KINGenum " << int(chess::KING) << std::endl;
+          std::abort();
+        }
+        for(int i=0; i<numHiddenNeurons; i++){
+          if(incremental[side][i] != accumulator[side][i]){
+            std::cerr << "NNUE accumulator drift on side " << side << " neuron " << i
+                      << ": incremental " << incremental[side][i]
+                      << " rebuilt " << accumulator[side][i] << std::endl;
+            std::abort();
+          }
+        }
+      }
+    }
+#endif
 
     if(board.hashed){
       board.history[board.halfmoveClock] = newHash;
