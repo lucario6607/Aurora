@@ -57,7 +57,21 @@ const int NNUEhiddenNeurons = NNUE_HIDDEN;
 #endif
 const int NNUEinputBuckets = NNUE_INPUT_BUCKETS;
 
-//Must match BUCKET_LAYOUT in examples/aurora_buckets.rs exactly. Indexed rank*8+file, 0 = a1:
+//Must match the layout AURORA_BUCKET_LAYOUT selected in examples/aurora_buckets.rs exactly.
+//Indexed rank*8+file, 0 = a1.
+#if NNUE_INPUT_BUCKETS == 16
+//Board quadrant x quadrant of the king's own 4x4 corner.
+inline const int inputBucketLayout[64] = {
+     0,  0,  1,  1,   2,  2,  3,  3,
+     0,  0,  1,  1,   2,  2,  3,  3,
+     4,  4,  5,  5,   6,  6,  7,  7,
+     4,  4,  5,  5,   6,  6,  7,  7,
+     8,  8,  9,  9,  10, 10, 11, 11,
+     8,  8,  9,  9,  10, 10, 11, 11,
+    12, 12, 13, 13,  14, 14, 15, 15,
+    12, 12, 13, 13,  14, 14, 15, 15,
+};
+#else
 //queenside/kingside x own-half/far-half.
 inline const int inputBucketLayout[64] = {
     0, 0, 0, 0,  1, 1, 1, 1,
@@ -69,6 +83,7 @@ inline const int inputBucketLayout[64] = {
     2, 2, 2, 2,  3, 3, 3, 3,
     2, 2, 2, 2,  3, 3, 3, 3,
 };
+#endif
 
 //perspective 0 = white, 1 = black. bulletformat stores the stm king absolute and the ntm king
 //already flipped by ^56, matching how Chess768 orients each side's features, so black buckets

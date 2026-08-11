@@ -10,7 +10,7 @@ BUILD_OPTIONS += -DNNUE_HIDDEN=$(HIDDEN)
 
 # King-bucketed input features. 1 keeps the flat 768-row layout, so existing nets and
 # benches are unaffected; a bucketed net must build with the count it was trained on.
-INPUT_BUCKETS := 4
+INPUT_BUCKETS := 16
 BUILD_OPTIONS += -DNNUE_INPUT_BUCKETS=$(INPUT_BUCKETS)
 TEST_BUILD_OPTIONS := -I. -Itests -march=x86-64-v3 -O2 -std=c++17 -Wno-deprecated-declarations
 
