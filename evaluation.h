@@ -162,9 +162,31 @@ struct NNUE{
   //kept beside it would belong to whatever line was walked last.
   int bucketOffset[2] = {0, 0};
   //Set when a king crossed a bucket boundary, which makes every feature of that perspective
-  //move to a different weight block: incremental updates are meaningless, so they are skipped
-  //and the accumulator is rebuilt once the move has been applied.
-  bool needsRefresh = false;
+  //move to a different weight block: incremental updates are meaningless for that side, so
+  //they are skipped and it is rebuilt once the move has been applied. Per side, because a
+  //king move only ever invalidates its own perspective -- the other side keeps updating
+  //incrementally instead of being thrown away and rebuilt for nothing.
+  bool needsRefresh[2] = {false, false};
+
+  //Rebuild a single perspective. refreshAccumulator does both; a bucket crossing needs one.
+  void refreshPerspective(chess::Board& board, int side){
+    bucketOffset[side] = 768*inputBucketFor(board, side);
+
+    for(int i=0; i<numHiddenNeurons; i++){
+      accumulator[side][i] = parameters->hiddenLayerBiases[i];
+    }
+
+    for(int square=0; square<64; square++){
+      if(board.mailbox[0][square]!=0){
+        const int piece = side==0 ? board.mailbox[0][square] : switchPieceColor[board.mailbox[0][square]];
+        const int sq = side==0 ? square : (square^56);
+        const int featureIndex = bucketOffset[side]+64*(piece-1)+sq;
+        for(int i=0; i<numHiddenNeurons; i++){
+          accumulator[side][i] += parameters->hiddenLayerWeights[featureIndex][i];
+        }
+      }
+    }
+  }
 
   void refreshAccumulator(chess::Board& board){
     bucketOffset[0] = 768*inputBucketFor(board, 0);
@@ -189,9 +211,9 @@ struct NNUE{
 
   void updateSingleFeature(chess::Board& board, uint8_t square, chess::Pieces newPieceType,
                            chess::Colors newPieceColor = chess::WHITE){
-    //The whole accumulator is about to be rebuilt against a different weight block, so there
-    //is nothing worth updating in place.
-    if(needsRefresh){return;}
+    //Whichever side is about to be rebuilt against a different weight block has nothing worth
+    //updating in place; the other side still needs its incremental update.
+    if(needsRefresh[0] && needsRefresh[1]){return;}
 
     uint8_t squareFromBlackPerspective = square^56;
 
@@ -202,16 +224,17 @@ struct NNUE{
     int newFeatureIndex[2] = {bucketOffset[0]+64*(newPiece-1)+square,
                               bucketOffset[1]+64*(switchPieceColor[newPiece]-1)+squareFromBlackPerspective};
 
-    if(board.mailbox[0][square] != 0){
-      for(int i=0; i<numHiddenNeurons; i++){
-        accumulator[0][i] -= parameters->hiddenLayerWeights[currFeatureIndex[0]][i];
-        accumulator[1][i] -= parameters->hiddenLayerWeights[currFeatureIndex[1]][i];
+    for(int side=0; side<2; side++){
+      if(needsRefresh[side]){continue;}
+      if(board.mailbox[0][square] != 0){
+        for(int i=0; i<numHiddenNeurons; i++){
+          accumulator[side][i] -= parameters->hiddenLayerWeights[currFeatureIndex[side]][i];
+        }
       }
-    }
-    if(newPieceType != chess::null){
-      for(int i=0; i<numHiddenNeurons; i++){
-        accumulator[0][i] += parameters->hiddenLayerWeights[newFeatureIndex[0]][i];
-        accumulator[1][i] += parameters->hiddenLayerWeights[newFeatureIndex[1]][i];
+      if(newPieceType != chess::null){
+        for(int i=0; i<numHiddenNeurons; i++){
+          accumulator[side][i] += parameters->hiddenLayerWeights[newFeatureIndex[side]][i];
+        }
       }
     }
   }
@@ -240,7 +263,7 @@ struct NNUE{
       const int perspective = board.sideToMove == chess::WHITE ? 0 : 1;
       const uint8_t from = perspective == 0 ? startSquare : uint8_t(startSquare^56);
       const uint8_t to = perspective == 0 ? endSquare : uint8_t(endSquare^56);
-      if(inputBucketLayout[from] != inputBucketLayout[to]){needsRefresh = true;}
+      if(inputBucketLayout[from] != inputBucketLayout[to]){needsRefresh[perspective] = true;}
     }
 
     updateSingleFeature(board, startSquare, chess::null);
@@ -348,9 +371,11 @@ struct NNUE{
     board.sideToMove = chess::Colors(!board.sideToMove);
 
     //Board is fully updated now, so the rebuild picks up the king's new bucket.
-    if(needsRefresh){
-      needsRefresh = false;
-      refreshAccumulator(board);
+    for(int side=0; side<2; side++){
+      if(needsRefresh[side]){
+        needsRefresh[side] = false;
+        refreshPerspective(board, side);
+      }
     }
 
 #ifdef NNUE_BUCKET_CHECK
