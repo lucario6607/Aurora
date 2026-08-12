@@ -12,5 +12,5 @@
 #endif
 
 extern "C" {
-  INCBIN(networkData, "alcaeus-buckets16-1024.nnue");
+  INCBIN(networkData, "alcaeus-bucketsmir16.nnue");
 }

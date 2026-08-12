@@ -57,9 +57,30 @@ const int NNUEhiddenNeurons = NNUE_HIDDEN;
 #endif
 const int NNUEinputBuckets = NNUE_INPUT_BUCKETS;
 
+#ifdef NNUE_INPUT_MIRROR
+const int NNUEmirrorInputs = 1;
+#else
+const int NNUEmirrorInputs = 0;
+#endif
+
 //Must match the layout AURORA_BUCKET_LAYOUT selected in examples/aurora_buckets.rs exactly.
 //Indexed rank*8+file, 0 = a1.
-#if NNUE_INPUT_BUCKETS == 16
+#if defined(NNUE_INPUT_MIRROR)
+//Horizontally mirrored buckets (trainer examples/aurora_buckets_mirrored.rs). This is the
+//64-entry expansion of bullet's 32-entry layout, symmetric about the file axis, so a king and
+//its reflection share a block. Alongside it every feature of that perspective has its file
+//flipped when the king stands on files e-h -- see inputMirrorFor.
+inline const int inputBucketLayout[64] = {
+     0,  1,  2,  3,   3,  2,  1,  0,
+     0,  1,  2,  3,   3,  2,  1,  0,
+     4,  5,  6,  7,   7,  6,  5,  4,
+     4,  5,  6,  7,   7,  6,  5,  4,
+     8,  9, 10, 11,  11, 10,  9,  8,
+     8,  9, 10, 11,  11, 10,  9,  8,
+    12, 13, 14, 15,  15, 14, 13, 12,
+    12, 13, 14, 15,  15, 14, 13, 12,
+};
+#elif NNUE_INPUT_BUCKETS == 16
 //Board quadrant x quadrant of the king's own 4x4 corner.
 inline const int inputBucketLayout[64] = {
      0,  0,  1,  1,   2,  2,  3,  3,
@@ -88,10 +109,28 @@ inline const int inputBucketLayout[64] = {
 //perspective 0 = white, 1 = black. bulletformat stores the stm king absolute and the ntm king
 //already flipped by ^56, matching how Chess768 orients each side's features, so black buckets
 //on its king seen from black's side.
+//The king square in that perspective's own orientation. ^56 leaves the file untouched, so the
+//mirror test below reads the same file bits for either side.
+inline uint8_t perspectiveKingSquare(chess::Board& board, int perspective){
+  uint8_t kingSquare = bitscanForward(board.getPieces(chess::Colors(perspective), chess::KING));
+  return perspective == 0 ? kingSquare : uint8_t(kingSquare ^ 56);
+}
+
 inline int inputBucketFor(chess::Board& board, int perspective){
   if(NNUEinputBuckets == 1){return 0;}
-  uint8_t kingSquare = bitscanForward(board.getPieces(chess::Colors(perspective), chess::KING));
-  return inputBucketLayout[perspective == 0 ? kingSquare : (kingSquare ^ 56)];
+  return inputBucketLayout[perspectiveKingSquare(board, perspective)];
+}
+
+//XOR applied to a perspective's feature indices. 7 flips the square's file, which is exactly
+//bullet's ChessBucketsMirrored rule: every other term in the index (384 for colour, 64*piece,
+//and the 768-multiple bucket offset) is a multiple of 8, so only the file bits move.
+inline int inputMirrorFor(chess::Board& board, int perspective){
+#ifdef NNUE_INPUT_MIRROR
+  return (perspectiveKingSquare(board, perspective) % 8) > 3 ? 7 : 0;
+#else
+  (void)board; (void)perspective;
+  return 0;
+#endif
 }
 
 const int WeightsPerVec = sizeof(SIMD::Vec) / sizeof(int16_t);
@@ -161,6 +200,9 @@ struct NNUE{
   //restoring a saved copy of `accumulator` alone (see search.h and qSearch), so any bucket state
   //kept beside it would belong to whatever line was walked last.
   int bucketOffset[2] = {0, 0};
+  //XOR applied to each perspective's feature indices; non-zero only for a mirrored net whose
+  //king stands on files e-h. Derived from the board for the same reason bucketOffset is.
+  int mirrorFlip[2] = {0, 0};
   //Set when a king crossed a bucket boundary, which makes every feature of that perspective
   //move to a different weight block: incremental updates are meaningless, so they are skipped
   //and the accumulator is rebuilt once the move has been applied.
@@ -169,6 +211,8 @@ struct NNUE{
   void refreshAccumulator(chess::Board& board){
     bucketOffset[0] = 768*inputBucketFor(board, 0);
     bucketOffset[1] = 768*inputBucketFor(board, 1);
+    mirrorFlip[0] = inputMirrorFor(board, 0);
+    mirrorFlip[1] = inputMirrorFor(board, 1);
 
     for(int i=0; i<numHiddenNeurons; i++){
       accumulator[0][i] = parameters->hiddenLayerBiases[i];
@@ -177,8 +221,8 @@ struct NNUE{
 
     for(int square=0; square<64; square++){
       if(board.mailbox[0][square]!=0){
-        int currFeatureIndex[2] = {bucketOffset[0]+64*(board.mailbox[0][square]-1)+square,
-                                   bucketOffset[1]+64*(switchPieceColor[board.mailbox[0][square]]-1)+(square^56)};
+        int currFeatureIndex[2] = {bucketOffset[0]+((64*(board.mailbox[0][square]-1)+square)^mirrorFlip[0]),
+                                   bucketOffset[1]+((64*(switchPieceColor[board.mailbox[0][square]]-1)+(square^56))^mirrorFlip[1])};
         for(int i=0; i<numHiddenNeurons; i++){
           accumulator[0][i] += parameters->hiddenLayerWeights[currFeatureIndex[0]][i];
           accumulator[1][i] += parameters->hiddenLayerWeights[currFeatureIndex[1]][i];
@@ -197,10 +241,10 @@ struct NNUE{
 
     int newPiece = (newPieceColor == chess::WHITE) || (newPieceType == chess::null) ? newPieceType : newPieceType+6;
 
-    int currFeatureIndex[2] = {bucketOffset[0]+64*(board.mailbox[0][square]-1)+square,
-                               bucketOffset[1]+64*(board.mailbox[1][squareFromBlackPerspective]-1)+squareFromBlackPerspective};
-    int newFeatureIndex[2] = {bucketOffset[0]+64*(newPiece-1)+square,
-                              bucketOffset[1]+64*(switchPieceColor[newPiece]-1)+squareFromBlackPerspective};
+    int currFeatureIndex[2] = {bucketOffset[0]+((64*(board.mailbox[0][square]-1)+square)^mirrorFlip[0]),
+                               bucketOffset[1]+((64*(board.mailbox[1][squareFromBlackPerspective]-1)+squareFromBlackPerspective)^mirrorFlip[1])};
+    int newFeatureIndex[2] = {bucketOffset[0]+((64*(newPiece-1)+square)^mirrorFlip[0]),
+                              bucketOffset[1]+((64*(switchPieceColor[newPiece]-1)+squareFromBlackPerspective)^mirrorFlip[1])};
 
     if(board.mailbox[0][square] != 0){
       for(int i=0; i<numHiddenNeurons; i++){
@@ -232,6 +276,8 @@ struct NNUE{
     //recovers the right weight block even when the caller restored a sibling's accumulator.
     bucketOffset[0] = 768*inputBucketFor(board, 0);
     bucketOffset[1] = 768*inputBucketFor(board, 1);
+    mirrorFlip[0] = inputMirrorFor(board, 0);
+    mirrorFlip[1] = inputMirrorFor(board, 1);
 
     //A king that lands in a different bucket re-points every feature of its own perspective at
     //another weight block. Detect it before the board changes, then rebuild below rather than
@@ -240,7 +286,10 @@ struct NNUE{
       const int perspective = board.sideToMove == chess::WHITE ? 0 : 1;
       const uint8_t from = perspective == 0 ? startSquare : uint8_t(startSquare^56);
       const uint8_t to = perspective == 0 ? endSquare : uint8_t(endSquare^56);
-      if(inputBucketLayout[from] != inputBucketLayout[to]){needsRefresh = true;}
+      const int flipFrom = (from % 8) > 3 ? 7 : 0;
+      const int flipTo = (to % 8) > 3 ? 7 : 0;
+      const bool mirrorChanged = (NNUEmirrorInputs != 0) && (flipFrom != flipTo);
+      if(inputBucketLayout[from] != inputBucketLayout[to] || mirrorChanged){needsRefresh = true;}
     }
 
     updateSingleFeature(board, startSquare, chess::null);

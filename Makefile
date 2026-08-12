@@ -12,6 +12,13 @@ BUILD_OPTIONS += -DNNUE_HIDDEN=$(HIDDEN)
 # benches are unaffected; a bucketed net must build with the count it was trained on.
 INPUT_BUCKETS := 16
 BUILD_OPTIONS += -DNNUE_INPUT_BUCKETS=$(INPUT_BUCKETS)
+
+# Horizontally mirrored buckets: a king and its reflection share a block, with the files
+# flipped for one of them. Must match the trainer that produced the net.
+MIRROR := 1
+ifneq ($(MIRROR),)
+    BUILD_OPTIONS += -DNNUE_INPUT_MIRROR
+endif
 TEST_BUILD_OPTIONS := -I. -Itests -march=x86-64-v3 -O2 -std=c++17 -Wno-deprecated-declarations
 
 ifneq ($(exe),)
