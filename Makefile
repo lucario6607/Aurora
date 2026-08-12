@@ -13,6 +13,13 @@ BUILD_OPTIONS += -DNNUE_HIDDEN=$(HIDDEN)
 INPUT_BUCKETS := 16
 BUILD_OPTIONS += -DNNUE_INPUT_BUCKETS=$(INPUT_BUCKETS)
 
+# Horizontally mirrored buckets: a king and its reflection share a block, with the files
+# flipped for one of them. Must match the trainer that produced the net.
+MIRROR := 1
+ifneq ($(MIRROR),)
+    BUILD_OPTIONS += -DNNUE_INPUT_MIRROR
+endif
+
 # OpenBench downloads the attached network and passes it here. Without it the default named
 # in nnue_data.cpp is used, which only exists if a net was committed alongside.
 ifneq ($(EVALFILE),)

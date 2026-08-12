@@ -16,7 +16,7 @@
 // 25MB, and committing one per branch grew the repo past 950MB, at which point GitHub zipball
 // downloads slowed to a crawl and workers hung in the download step instead of building.
 #ifndef NNUE_FILE
-#define NNUE_FILE "alcaeus-buckets16-1024.nnue"
+#define NNUE_FILE "alcaeus-bucketsmir16.nnue"
 #endif
 
 extern "C" {
