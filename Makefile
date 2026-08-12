@@ -12,6 +12,12 @@ BUILD_OPTIONS += -DNNUE_HIDDEN=$(HIDDEN)
 # benches are unaffected; a bucketed net must build with the count it was trained on.
 INPUT_BUCKETS := 16
 BUILD_OPTIONS += -DNNUE_INPUT_BUCKETS=$(INPUT_BUCKETS)
+
+# OpenBench downloads the attached network and passes it here. Without it the default named
+# in nnue_data.cpp is used, which only exists if a net was committed alongside.
+ifneq ($(EVALFILE),)
+    BUILD_OPTIONS += -DNNUE_FILE=\"$(EVALFILE)\"
+endif
 TEST_BUILD_OPTIONS := -I. -Itests -march=x86-64-v3 -O2 -std=c++17 -Wno-deprecated-declarations
 
 ifneq ($(exe),)
